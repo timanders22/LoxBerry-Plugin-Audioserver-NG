@@ -385,7 +385,7 @@ const TUNEIN_DATEI = '/app/dist/adapters/content/providers/tunein/tuneinProvider
 const TUNEIN_KOPF = '    async getLocalStations() {\n        const username = this.username;\n        if (!username) {\n';
 const TUNEIN_HERSTELLER = TUNEIN_KOPF + '            return DEMO_STATIONS;\n';
 const TUNEIN_PLUGIN = TUNEIN_KOPF + '            return []; // Audioserver NG: Vorgabesender ausgeblendet\n';
-const TUNEIN_HAND = TUNEIN_KOPF + '            return []; // Claude 01.11.2026: Vorgabesender ausgeblendet (Hausherr)\n';
+const TUNEIN_HAND = TUNEIN_KOPF + '            return []; // 01.11.2026: Vorgabesender ausgeblendet (Hausherr)\n';
 const TUNEIN_LEER = TUNEIN_KOPF + '            return [];\n';
 function zaehle(t, s) { return t.split(s).length - 1; }
 function tuneinBefund(t) {
