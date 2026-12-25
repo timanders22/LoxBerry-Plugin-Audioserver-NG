@@ -18,7 +18,7 @@ function asn_test_reiter_probe($datei = null)
     }
     preg_match_all('/data-ziel="tab-([a-z]+)"/', $t, $m1);
     preg_match_all('/class="sm-seite<\?= \$asn_tab === \'tab-([a-z]+)\' \? \' sm-active\' : \'\' \?>" id="tab-([a-z]+)"/', $t, $m2);
-    $muster = preg_match('#\$asn_muster = \'/\^tab-\(([a-z|]+)\)\$/\';#', $t, $m3) ? explode('|', $m3[1]) : array();
+    $muster = preg_match('#\$asn_muster = \'/\^tab-\(([a-z|]+)\)(?:\$|\\\\z)/\';#', $t, $m3) ? explode('|', $m3[1]) : array();
     preg_match_all("/^\s+'([a-z]+)'\s+=> (?:'REITER\.[A-Z]+'|null),/m", $t, $m4);
     $leiste = $m1[1];
     $bereiche = array();
