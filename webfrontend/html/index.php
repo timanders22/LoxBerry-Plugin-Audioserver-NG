@@ -10,9 +10,12 @@
  *   ?token=<t>                     Lesezweig ASN;OK=..;ONLINE=.. - NUR mit endpunkt_ein 1, sonst 403.
  * Der Endpunkt legt nichts an und schreibt keine Konfiguration (asn_config(false), Regeln/05).
  */
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 require_once __DIR__ . '/asn_lib.php';
+schaubild_band_http('cmd', array('wert'));
 header('Content-Type: text/plain; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -26,7 +29,7 @@ if ($asn_soll === '') {
     echo $asn_selbsttest ? "SELFTEST;OK=0;ERR=KEIN_TOKEN_EINGERICHTET\n" : "CMD;OK=0;GRUND=KEIN_TOKEN_GESETZT\n";
     exit;
 }
-if (!asn_token_gueltig($asn_soll) || !hash_equals($asn_soll, $asn_ist)) {
+if (!asn_token_gueltig($asn_soll) || !schaubild_band_frei(hash_equals($asn_soll, $asn_ist))) {
     http_response_code(403);
     echo $asn_selbsttest ? "SELFTEST;OK=0;ERR=TOKEN\n" : "CMD;OK=0;GRUND=TOKEN\n";
     exit;

@@ -9,6 +9,9 @@
  * 303 (Einmalmeldung). Kennwort des sonn-Kontos: Passwortfeld, nie vorbefuellt, leeres Feld behaelt, Loeschhaken.
  * Praefix 'asn_', weil LBWeb::lbheader() SDK-Globale setzt. PHP 7.4, 8.4, 8.5.
  */
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1,
+    'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 $asn_gefunden_lib = false;
@@ -54,12 +57,13 @@ if ($asn_p['home'] !== '' && !is_dir($asn_p['datadir'])) {
  * dieses Feld und den Ausdruck darunter (Regeln/04). */
 $asn_reiter = array(
     'settings' => 'REITER.EINSTELLUNGEN',
+    'schaubild' => null,
     'mqtt'     => null,
     'loxone'   => 'REITER.LOXONE',
     'test'     => 'REITER.TEST',
     'log'      => 'REITER.LOG',
 );
-$asn_muster = '/^tab-(settings|mqtt|loxone|test|log)$/';
+$asn_muster = '/^tab-(settings|schaubild|mqtt|loxone|test|log)\z/';
 $asn_tab = 'tab-settings';
 if (isset($_POST['activetab']) && is_string($_POST['activetab']) && preg_match($asn_muster, $_POST['activetab'])) {
     $asn_tab = $_POST['activetab'];
@@ -87,6 +91,9 @@ if ($asn_post) {
         $asn_misslungen[] = asn_t('ALLG.FORMULAR_FREMD');
     }
 }
+$asn_sb = require __DIR__ . '/schaubild_linie.php';
+$asn_sb_felder = '<input data-role="none" type="hidden" name="fmt" value="' . asn_e($asn_fmt) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$asn_post_roh) { schaubild_abruf($asn_sb, $asn_sb_felder); }
 $asn_formular = ($asn_post && isset($_POST['formular']) && is_string($_POST['formular'])) ? $_POST['formular'] : '';
 $asn_wert = function ($k, $vorgabe = '') {
     return (isset($_POST[$k]) && is_string($_POST[$k])) ? trim($_POST[$k]) : $vorgabe;
@@ -125,7 +132,11 @@ if ($asn_post && isset($_POST['ansage_speichern'])) {
     else { $asn_fehler[] = asn_t('ANSAGEPLUGIN.M_FEHL'); }
     $asn_tab = 'tab-settings';
 }
-if ($asn_post) {
+if ($asn_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($asn_ao, $asn_ag) = schaubild_absenden($asn_sb, $_POST);
+    if ($asn_ao) { $asn_meldungen[] = $asn_ag; } else { $asn_misslungen[] = $asn_ag; }
+    $asn_tab = 'tab-schaubild';
+} elseif ($asn_post) {
     $asn_cfg = asn_config();
     switch ($asn_formular) {
         case 'container':
@@ -726,7 +737,14 @@ if ($asn_rahmen) {
 .sm-log { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.82em;
     overflow: auto; margin: 8px 0; max-height: 420px; white-space: pre-wrap; font-family: Consolas, "Courier New", monospace; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -805,6 +823,8 @@ if ($asn_rahmen) {
 <div class="sm-tabs">
 	<a class="sm-tab<?= $asn_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?= asn_e(asn_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a class="sm-tab<?= $asn_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?= asn_e(asn_t('SCHAUBILD.REITER')) ?></a>
 	<a class="sm-tab<?= $asn_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a class="sm-tab<?= $asn_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"
@@ -961,7 +981,7 @@ $asn_fav_zonen = isset($asn_zusatz['fav_zonen']) && is_string($asn_zusatz['fav_z
 list($asn_fav_liste) = asn_favoriten_lesen((string) $asn_cfg['favoriten']);
 $asn_fav_stand = asn_favoriten_stand();
 $asn_fav_laeuft = $asn_vg['vorgang'] === 'favoriten' && in_array($asn_vg['zustand'], array('gestartet', 'laeuft'), true); ?>
-<div class="sm-step" id="asn_favoriten">
+<div class="sm-step" id="asn_fav_abschnitt">
 <h2><?= asn_e(asn_t('FAV.H')) ?></h2>
 <p><?= asn_e(asn_t('FAV.TEXT')) ?></p>
 <p class="sm-hilfe"><?= asn_e(asn_t('FAV.H_NUMMER')) ?></p>
@@ -1342,6 +1362,12 @@ $asn_mu_json = $asn_mu_wahl !== '' ? json_encode($asn_mu_wahl, JSON_HEX_TAG | JS
 </form>
 </div>
 
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $asn_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= asn_e(asn_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($asn_sb, $asn_sb_felder) ?>
+</div>
+
 <!-- ================= Reiter: MQTT ================= -->
 <div class="sm-seite<?= $asn_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" id="tab-mqtt">
 <div class="sm-hinweis"><?= asn_e(asn_t('MQTT.WAS_IST_DAS')) ?></div>
@@ -1695,6 +1721,7 @@ if ($asn_takt_err) { ?>
 	});
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($asn_rahmen) {
     LBWeb::lbfooter();

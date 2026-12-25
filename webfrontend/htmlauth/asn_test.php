@@ -155,6 +155,8 @@ function asn_test_zeilen()
     $z[] = array($ok, asn_t('TEST.F_REITER'), asn_e($t));
     list($ok, $t) = asn_test_formulare_probe();
     $z[] = array($ok, asn_t('TEST.F_FORMULARE'), asn_e($t));
+    list($ok, $t) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    $z[] = array($ok, asn_t('SCHAUBILD.PRUEFUNG'), asn_e($t));
     list($ok, $n, $a, $b) = asn_mqtt_namen_probe();
     $z[] = array($ok, asn_t('TEST.F_THEMEN'), asn_e($ok ? sprintf(asn_t('TEST.A_THEMEN_OK'), $n)
         : sprintf(asn_t('TEST.A_THEMEN_FEHL'), implode(', ', $a), implode(', ', $b))));

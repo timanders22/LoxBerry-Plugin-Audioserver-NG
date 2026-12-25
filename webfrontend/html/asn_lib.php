@@ -6,6 +6,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * Laden nur Funktionen an und antwortet bei direktem Aufruf mit 403. Die Beschreibung dieser Linie steht in
  * asn_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 /**
  * Audioserver NG - gemeinsame Bibliothek (Kuerzel asn, Ordner audioserverng).
  *
@@ -352,6 +353,7 @@ function asn_vorgaben()
         'steuerung_ein'    => 0,          // zweiter Haken: Neustart aus Loxone (ab Werk aus)
         'endpunkt_ein'     => 0,          // HTTP-Lesezweig (ab Werk aus)
         'aktionstoken'     => '',
+        'schaubild'        => schaubild_vorgaben(),
         'wartezeit'        => 6,          // so lange wartet ein Befehl der Bruecke (Werk der Bruecke)
         'sonn_benutzer'    => '',         // sonn-Konto nur fuer "Bibliothek einlesen" (Frage F5)
         'sonn_kennwort'    => '',
@@ -4943,6 +4945,8 @@ function asn_sicherung_wert_pruefen($k, $w)
         return $ok ? array() : array(sprintf(asn_t('EINST.SICH_W_TEXT'), $k));
     };
     switch ($k) {
+        case 'schaubild':
+            return array_map(function ($m) { return schaubild_t($m, array('t' => 'asn_t')); }, array_values(schaubild_block_pruefen($w)));
         case 'aktionstoken':
             return asn_token_gueltig($w) ? array() : array(asn_t('EINST.SICH_W_TOKEN'));
         case 'schnittstelle':
@@ -5010,6 +5014,17 @@ function asn_ansage_schluessel()
 function asn_ansage_vorgaben()
 {
     return array('tts' => asn_ansage_ohne_selbst(ansage_werk_block()), 'ansage_regeln' => ansage_regeln_vorgaben(), 'ansage_haken' => array('sonn' => 1, 'ruecksprung' => 1), 'meldung' => meld_vorgaben(asn_meld_haken_vorgabe(), asn_meld_haken_vorgabe()), 'ansage_token_herkunft' => array(), 'ansage_aus_datei' => 0);
+}
+
+/** Der Satz, warum ein Schluessel der Sprachansagen nicht gilt (nie ein Wert); ohne Kennung des Moduls der allgemeine Satz. */
+function asn_ansage_warum($k, $w)
+{
+    $g = '';
+    if ($k === 'tts' && is_array($w)) { ansage_wert_pruefen(ansage_sicherung_bereinigen($w), $g, asn_ansage_modi()); }
+    if ($k === 'ansage_regeln' && is_array($w)) { ansage_regeln_wert($w, $g); }
+    if ($g === '') { return asn_t('ANSAGEPLUGIN.M_FEHL'); }
+    $t = ansage_kennung_text($g, asn_ansage_k());
+    return strpos($t, $k . '.') === 0 ? $t : $k . ': ' . $t;
 }
 
 /** Wertpruefung fuer die Sprachansagen: null = nicht meine Schluessel, sonst tauglich ja/nein. */
@@ -5466,6 +5481,7 @@ function asn_sicherung_beschreibung()
         'ansage_regeln' => sicherung_block(array_keys(ansage_regeln_vorgaben())) + array('fehlt' => 'behalten'),
         'ansage_haken' => sicherung_block(array('sonn', 'ruecksprung')) + array('fehlt' => 'behalten'),
         'meldung'      => meld_sicherung_knoten(asn_ansage_anlaesse(), asn_meld_k()),     // 0.9.21
+        'schaubild'    => schaubild_sicherung_knoten(array('t' => 'asn_t')),
     );
     foreach (asn_spaet_schluessel() as $s) {
         $schluessel[$s] = array('fehlt' => 'behalten');
@@ -5483,7 +5499,7 @@ function asn_sicherung_beschreibung()
         'nie_aus_datei' => array('ansage_token_herkunft', 'ansage_aus_datei'),
         'pruefen' => function ($k, $w) {
             $aw = asn_ansage_wert($k, $w);
-            if ($aw !== null) { return $aw ? '' : asn_t('ANSAGEPLUGIN.M_FEHL') . ' (' . $k . ')'; }
+            if ($aw !== null) { return $aw ? '' : asn_e(asn_ansage_warum((string) $k, $w)); }
             return asn_sicherung_wert_pruefen($k, $w);     // Liste der Beanstandungen, leer = in Ordnung
         },
         'vorbehandeln' => 'asn_sicherung_vorbehandeln',
