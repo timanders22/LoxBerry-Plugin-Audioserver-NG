@@ -4,6 +4,11 @@
 # - Upgrade-Marke entfernen (auch bei Abbruch: trap); Befehlsbruecke starten (sie startet nur, wenn ihr Haken an ist).
 # Fremdpruefung 31.10.2026: die Wurzel gilt nur mit config/system/general.json (T1-2); zurueckgespielt wird unteilbar
 # (umask 077, Vergleich, mv - T1-4, Wortlaut wie preupgrade.sh).
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 ARGV3=$3
 ARGV5=$5
 PFOLDER="${ARGV3:-audioserverng}"
@@ -82,4 +87,6 @@ if [ -f "$ASN_BBSH" ]; then
     echo "<INFO> Befehlsbruecke: $ASN_BBAUS"
 fi
 echo "<OK> postupgrade abgeschlossen."
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
 exit 0

@@ -7,6 +7,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * asn_sicherung_beschreibung(). */
 require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
+require_once __DIR__ . '/gesund.php';
 /**
  * Audioserver NG - gemeinsame Bibliothek (Kuerzel asn, Ordner audioserverng).
  *
@@ -68,6 +69,7 @@ define('ASN_KOPIE_S', 600);                   // Obergrenze fuer das Kopieren ei
 define('ASN_VORGANG_LANG_S', 2400);
 define('ASN_VORGANG_ZEIGEN_S', 900);
 define('ASN_TAKT_GRENZE', 180);               // Takt-Lebenszeichen gilt bis 3 min
+define('ASN_STOERUNG_S', 600);                // so lange gestoert: Ansage und Fehler im Healthcheck
 define('ASN_RAM_WARNUNG_MB', 500);            // Abbruchbedingung der Probe: unter 500 MB verfuegbar
 define('ASN_LOG_MAX', 262144);
 define('ASN_LOG_REST', 300);
@@ -1122,7 +1124,18 @@ function asn_merk()
         'netz'     => (isset($d['netz']) && is_string($d['netz']) && asn_netzname_gueltig($d['netz'])) ? $d['netz'] : '',
         'netz_eigen' => (isset($d['netz_eigen']) && $d['netz_eigen'] === 1) ? 1 : 0,
         'zeit'     => (isset($d['zeit']) && is_int($d['zeit'])) ? $d['zeit'] : 0,
+        'angehalten' => empty($d['angehalten']) ? 0 : 1,
+        'an_seit'  => (isset($d['an_seit']) && is_int($d['an_seit'])) ? $d['an_seit'] : 0,
     );
+}
+
+/** Mit dem Knopf angehalten: Fuer den Healthcheck ist der stehende Container dann keine Stoerung. */
+function asn_angehalten($ja)
+{
+    $m = asn_merk();
+    if ($m['angelegt'] && (bool) $m['angehalten'] !== (bool) $ja) {
+        asn_json_schreiben(asn_paths()['merk'], array('angehalten' => $ja ? 1 : 0, 'an_seit' => $ja ? 0 : time()) + $m, 0600);
+    }
 }
 
 function asn_merk_schreiben(array $m)
@@ -1948,7 +1961,7 @@ function asn_mqtt_zustand()
     };
     return array(
         'gefunden'  => 1,
-        'autostart' => in_array((string) $hol('Gatewayautostart', 'gatewayautostart'), array('1', 'true'), true) ? 1 : 0,
+        'autostart' => gesund_autostart($hol('Gatewayautostart', 'gatewayautostart')) ? 1 : 0,
         'fassung'   => (int) $hol('Gatewayversion', 'gatewayversion'),
         'udpport'   => (int) $hol('Udpinport', 'udpinport'),
     );
@@ -2056,36 +2069,7 @@ function asn_mqtt_v2_haken_lage()
     if (!is_array($d)) {
         return array(2, 0, count($soll), array(), 'unklar');
     }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($d[$s]) && is_array($d[$s])) {
-            $liste = $d[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
+    $abo = gesund_abos($d);
     $gesetzt = 0;
     $nc_fehlt = array();
     foreach ($soll as $z) {
@@ -3204,6 +3188,7 @@ function asn_takt()
             if ($da === true && $eigen) {
                 $z['container'] = $kurz;
                 if ($kurz['laeuft']) {
+                    asn_angehalten(false);
                     list($ok, $g, $d) = asn_sonn_fragen(asn_namen()['container'], 'stand');
                     if ($ok && is_array($d)) {
                         $zon = asn_zonen_normieren(isset($d['zonen']) ? $d['zonen'] : array());
@@ -3261,7 +3246,7 @@ function asn_takt()
             $z['grund'] === '' ? 'Takt: sonn antwortet wieder.' : 'Takt: ' . asn_grund_text($z['grund']));
     }
     asn_json_schreiben($p['zustand'], $z, 0600);
-    if (!empty($z['aktiv'])) { asn_ansage_flanke('sonn', empty($z['ok']), '', 600); }     // nur mit Container-Verwaltung; nach 10 Minuten, der erste Lauf schweigt
+    if (!empty($z['aktiv'])) { asn_ansage_flanke('sonn', empty($z['ok']), '', ASN_STOERUNG_S); }     // nur mit Container-Verwaltung; nach 10 Minuten, der erste Lauf schweigt
     $gesendet = 0;
     if (!empty($cfg['mqtt_ein'])) {
         $paare = asn_mqtt_paare($lage, array('zaehler' => $zaehler, 'ok' => $z['ok']), time());
@@ -4145,6 +4130,7 @@ function asn_schalten($was)
             return array(false, 'PROBE_LAEUFT', '', '');
         }
     }
+    if ($was !== 'stoppen') { asn_angehalten(false); }
     $args = $was === 'starten' ? array('start', $name) : ($was === 'stoppen' ? array('stop', '-t', '20', $name) : array('restart', '-t', '20', $name));
     list($rc, , $err) = asn_docker($args, 90);
     if ($rc !== 0) {
@@ -4155,6 +4141,7 @@ function asn_schalten($was)
     if (($was === 'stoppen') === $laeuft) {
         return array(false, 'SCHALTEN|0', '', '');
     }
+    if ($was === 'stoppen') { asn_angehalten(true); }
     return array(true, '', '', $was === 'starten' ? 'GESTARTET' : ($was === 'stoppen' ? 'GESTOPPT' : 'NEU_GESTARTET'));
 }
 
@@ -5604,38 +5591,52 @@ function asn_einmal_lesen()
 }
 
 /* ==================================================================
- * Gesundheit (healthcheck, Kopf): NUR aus Dateien
+ * Healthcheck
  * ================================================================== */
 
-/** array(status 3|4|5|6, Text): 3 Fehler, 4 Warnung, 5 in Ordnung, 6 Hinweis. */
-function asn_gesundheit()
+/** Die Fakten fuer den Healthcheck (gesund.php), nur aus Dateien; fragt Docker nicht. */
+function asn_gesund_lage()
 {
     $cfg = asn_config(false);
-    $merk = asn_merk();
-    if (empty($cfg['container_ein']) && !$merk['angelegt']) {
-        return array(6, asn_klartext('GESUND.AUS'));
-    }
+    $b = array();
+    $angelegt = (bool) asn_merk()['angelegt'];
+    $bereit = !empty($cfg['container_ein']) || $angelegt;
     $z = asn_zustand();
-    $alter = $z['ts'] > 0 ? time() - $z['ts'] : -1;
-    if ($alter < 0 || $alter > ASN_TAKT_GRENZE) {
-        return array(4, sprintf(asn_klartext('GESUND.TAKT'), $alter < 0 ? '-' : (string) $alter));
-    }
-    if ($z['grund'] !== '') {
-        return array(3, asn_klartext('GESUND.FEHLER') . ' ' . asn_grund_text($z['grund']));
-    }
     $s = is_array($z['sonn']) ? $z['sonn'] : array();
-    $st = isset($s['status']) ? (string) $s['status'] : '';
-    $mz = asn_zonen_maengel_text($z['zonen']);
-    if ($st === 'unhealthy') {
-        return array(3, sprintf(asn_klartext('GESUND.SONN'), $st) . ($mz !== '' ? ' ' . $mz : ''));
+    $alter = asn_takt_alter();
+    if (!$bereit) {
+        $b[] = gesund_b_einrichten();
+    } else {
+        $b[] = gesund_b_alter('LAUF', $alter, ASN_STOERUNG_S, ASN_TAKT_GRENZE);
+        if ($alter >= 0 && $alter <= ASN_STOERUNG_S && !$z['aktiv']) {
+            $b[] = array(6, gesund_t('NIE_WERTE'));
+        } elseif ($alter >= 0 && $alter <= ASN_STOERUNG_S) {
+            // Die erste Stoerung nach einem Neustart ist noch kein Ausfall: Fehler erst nach derselben Zeit wie die Ansage.
+            $f = asn_json_lesen(asn_paths()['datadir'] . '/ansage_flanke.json');
+            $f = isset($f['sonn']['z'], $f['sonn']['s']) && (int) $f['sonn']['z'] === 1 ? time() - max((int) $f['sonn']['s'], asn_merk()['an_seit']) : 0;
+            $stufe = $angelegt && $f >= ASN_STOERUNG_S ? 3 : 4;
+            $st = isset($s['status']) ? (string) $s['status'] : '';
+            if ($z['grund'] === 'CONTAINER_STEHT' && asn_merk()['angehalten']) {
+                $b[] = array(6, asn_klartext('GESUND.ANGEHALTEN'));
+            } elseif ($z['grund'] !== '') {
+                $b[] = array($stufe, asn_grund_text($z['grund']));
+            } elseif ($st !== 'ok') {
+                $b[] = array($st === 'unhealthy' ? $stufe : 4, sprintf(asn_klartext('GESUND.SONN'), $st !== '' ? $st : '-'));
+            } else {
+                if (isset($s['gekoppelt']) && (int) $s['gekoppelt'] === 0) { $b[] = array(4, asn_klartext('GESUND.KOPPLUNG')); }
+                if (!$z['zonen']) { $b[] = array(4, asn_klartext('GESUND.KEINE_ZONE')); }
+            }
+            if ($z['grund'] === '') { $b[] = array(4, asn_zonen_maengel_text($z['zonen'])); }
+        }
     }
-    if ($st !== 'ok') {
-        return array(4, sprintf(asn_klartext('GESUND.SONN'), $st !== '' ? $st : '-') . ($mz !== '' ? ' ' . $mz : ''));
+    $mqtt = !empty($cfg['mqtt_ein']);
+    $haken = array();
+    foreach ($mqtt ? asn_mqtt_hakenliste(array_keys($z['zonen'])) : array() as $h) {
+        $haken[] = array('thema' => $h[0], 'name' => $h[1], 'noncached' => (bool) $h[3]);
     }
-    if ($mz !== '') {
-        return array(4, $mz);
-    }
-    return array(5, sprintf(asn_klartext('GESUND.OK'), isset($s['fassung']) ? (string) $s['fassung'] : '-', count($z['zonen'])));
+    return array('bereit' => $bereit, 'befunde' => $b, 'gut' => gesund_gut('LAUF', $alter,
+            sprintf(asn_klartext('GESUND.OK'), isset($s['fassung']) ? (string) $s['fassung'] : '-', count($z['zonen']))),
+        'mqtt' => $mqtt ? 'udp' : '', 'haken' => $mqtt ? $haken : null);
 }
 
 /** Der Lesezweig des Endpunkts (eine Zeile). */
@@ -6079,7 +6080,9 @@ function asn_weiter_schritte(array $cfg, array $zu)
     } else {
         $vier = $titel < 0 ? null : $titel > 0;
     }
-    $fuenf = asn_gesundheit()[0] === 5;
+    $alter = asn_takt_alter();
+    $fuenf = $alter >= 0 && $alter <= ASN_TAKT_GRENZE && $zu['grund'] === '' && isset($s['status']) && $s['status'] === 'ok'
+        && asn_zonen_maengel_text($zu['zonen']) === '';
     return array(
         array(1, $eins, 'WEITER.S1', $konten),
         array(2, $zwei, 'WEITER.S2', ''),
