@@ -1129,13 +1129,24 @@ function asn_merk()
     );
 }
 
-/** Mit dem Knopf angehalten: Fuer den Healthcheck ist der stehende Container dann keine Stoerung. */
+/** Mit dem Knopf angehalten: Fuer Meldung und Healthcheck ist der stehende Container dann keine Stoerung. */
 function asn_angehalten($ja)
 {
     $m = asn_merk();
     if ($m['angelegt'] && (bool) $m['angehalten'] !== (bool) $ja) {
         asn_json_schreiben(asn_paths()['merk'], array('angehalten' => $ja ? 1 : 0, 'an_seit' => $ja ? 0 : time()) + $m, 0600);
     }
+}
+
+/** Fruehester Beginn einer Stoerung von sonn: der Start mit dem Knopf oder der des LoxBerry; null, solange der Container angehalten ist. */
+function asn_sonn_ab()
+{
+    $m = asn_merk();
+    if ($m['angehalten']) {
+        return null;
+    }
+    $l = gesund_laufzeit();
+    return max($m['an_seit'], $l >= 0 ? time() - $l : 0);
 }
 
 function asn_merk_schreiben(array $m)
@@ -1843,7 +1854,7 @@ function asn_zonen_normieren($liste)
 
 function asn_zustand()
 {
-    $d = asn_json_lesen(asn_paths()['zustand']);
+    $d = json_decode(meld_merker_lesen(asn_paths()['zustand']), true);
     return array(
         'ts'       => isset($d['ts']) && is_int($d['ts']) ? $d['ts'] : 0,
         'zaehler'  => isset($d['zaehler']) && is_int($d['zaehler']) ? $d['zaehler'] : 0,
@@ -3167,6 +3178,7 @@ function asn_takt()
     if (asn_upgrade_marke()) {
         return array(0, 'Upgrade laeuft - Takt ruht.');
     }
+    $p['takt_sperre'] = meld_ort($p['takt_sperre']);
     if (!asn_pid_sperre($p['takt_sperre'], 'asn_takt.php')) {
         return array(0, 'Ein anderer Takt laeuft noch.');
     }
@@ -3245,8 +3257,10 @@ function asn_takt()
         asn_log_wenn_neu('takt', $z['grund'] === '' ? 'ok' : $z['grund'],
             $z['grund'] === '' ? 'Takt: sonn antwortet wieder.' : 'Takt: ' . asn_grund_text($z['grund']));
     }
-    asn_json_schreiben($p['zustand'], $z, 0600);
-    if (!empty($z['aktiv'])) { asn_ansage_flanke('sonn', empty($z['ok']), '', ASN_STOERUNG_S); }     // nur mit Container-Verwaltung; nach 10 Minuten, der erste Lauf schweigt
+    meld_merker_schreiben($p['zustand'], json_encode($z, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 0600);
+    $ab = asn_sonn_ab();
+    if (!empty($z['aktiv'])) { asn_ansage_flanke('sonn', $ab === null ? null : empty($z['ok']), '', ASN_STOERUNG_S, null, 600, (int) $ab); }     // nur mit Container-Verwaltung; nach 10 Minuten, der erste Lauf schweigt, angehalten setzt zurueck
+    else { asn_ansage_still(); }
     $gesendet = 0;
     if (!empty($cfg['mqtt_ein'])) {
         $paare = asn_mqtt_paare($lage, array('zaehler' => $zaehler, 'ok' => $z['ok']), time());
@@ -5114,6 +5128,14 @@ function asn_ansage_anlass_an($a, $cfg = null)
     return asn_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(asn_meld_block($cfg), (string) $a);
 }
 
+/** Kaeme eine Meldung dieses Anlasses jetzt irgendwo an? */
+function asn_ansage_hoerbar($a, $cfg = null)
+{
+    if ($cfg === null) { $cfg = asn_ansage_cfg(); }
+    return meld_anlass_an(asn_meld_block($cfg), (string) $a)
+        || (asn_ansage_anlass_sprache($a, $cfg) && ansage_hoerbar(asn_tts($cfg), asn_ansage_regeln($cfg), asn_ansage_k()));
+}
+
 /** Ist der Haken dieses Anlasses fuer die ANSAGE gesetzt? (bis 0.9.21 hiess das asn_ansage_anlass_an()) */
 function asn_ansage_anlass_sprache($a, $cfg = null)
 {
@@ -5243,19 +5265,12 @@ function asn_ansage_warte($fn)
 {
     $d = asn_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -5351,11 +5366,11 @@ function asn_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function asn_ansage_senden($jetzt = null)
+function asn_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = asn_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = asn_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -5364,6 +5379,7 @@ function asn_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= ASN_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = asn_ansage_cfg();
         asn_ansage_token_pflegen($conf);
@@ -5377,69 +5393,86 @@ function asn_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { asn_log('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             asn_log('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && asn_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { asn_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
 /**
  * Die Flanke eines Anlasses (0.9.4). Merker <Daten>/ansage_flanke.json, unter Dateisperre; er ueberlebt einen Neustart des Dienstes.
  * Der erste Lauf schweigt: Was schon gestoert war, als die Linie zum ersten Mal hinsah, sagt sie nicht an und meldet auch keine Rueckkehr.
- * Nur der Eintritt spricht, nach $frist Sekunden Dauer; die Rueckkehr nur, wenn der Eintritt gesprochen hat. Ein abgewaehlter Haken laeuft mit: Einschalten sagt nichts Altes an.
+ * Nur der Eintritt spricht, nach $frist Sekunden Dauer; die Rueckkehr nur, wenn der Eintritt gesprochen hat. Ein abgewaehlter Haken setzt still zurueck: Was beim Einschalten noch gestoert ist, kommt nach der Frist einmal.
  * $name: der Name, den der Nutzer vergeben hat, nur im Satz, nie im Protokoll; Kennungen, Adressen und Seriennummern gehoeren nicht hierher.
- * Rueckgabe: nichts, erster_lauf, aus, oder das Ergebnis von <px>_ansage_legen().
+ * $ab: fruehester Beginn der Frist.
+ * Rueckgabe: nichts, erster_lauf oder das Ergebnis von <px>_ansage_legen().
  */
-function asn_ansage_flanke($anlass, $gestoert, $name = '', $frist = 0, $jetzt = null)
+function asn_ansage_flanke($anlass, $gestoert, $name = '', $frist = 0, $jetzt = null, $luecke = 600, $ab = 0, $satz = '')
 {
     $l = array('sonn' => array('sonn', 'SATZ_SONN', 'SATZ_WIEDER', 0), 'ruecksprung' => array('ruecksprung', 'SATZ_RUECKSPRUNG', '', 0));
     if (!isset($l[$anlass])) { return 'unbekannt'; }
+    if (!function_exists('meld_flanke')) { return 'nichts'; }
     $jetzt = $jetzt === null ? time() : (int) $jetzt;
-    $name = trim((string) preg_replace('/[^\p{L}\p{N} .,:!?\-]/u', ' ', (string) $name));
-    $sch = $anlass . ($name !== '' ? '|' . substr(md5($name), 0, 8) : '');
+    $roh = trim((string) $name);     // der Merker haengt am ganzen Namen, nur der Satz am gesprochenen
+    $name = trim((string) preg_replace('/[^\p{L}\p{N} .,:!?\-]/u', ' ', $roh));
+    $sch = $anlass . ($roh !== '' ? '|' . substr(md5($roh), 0, 8) : '');
     $d = asn_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $h = @fopen($d . '/ansage_flanke.json', 'c+');
-    if ($h === false) { return 'nichts'; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return 'nichts'; }
+    $da = is_file($d . '/ansage_flanke.json') || is_file(meld_merker_ersatz($d . '/ansage_flanke.json'));
+    $h = meld_auf($d . '/ansage_flanke.json');
+    if ($h === null) { return 'nichts'; }
     $m = json_decode((string) stream_get_contents($h), true);
     $m = is_array($m) ? $m : array();
     $e = (isset($m[$sch]) && is_array($m[$sch]) && isset($m[$sch]['z'], $m[$sch]['s'], $m[$sch]['g'])) ? $m[$sch] : null;
-    $neu = $gestoert ? 1 : 0;
-    $tat = 'nichts';
-    if ($e === null) {
-        $e = array('z' => $neu, 's' => $jetzt, 'g' => $neu ? 2 : 0);
-        $tat = 'erster_lauf';
-    } elseif ($neu === 1) {
-        if ((int) $e['z'] === 0) { $e = array('z' => 1, 's' => $jetzt, 'g' => 0); }
-        if ((int) $e['g'] === 0 && $jetzt - (int) $e['s'] >= (int) $frist) {
-            if (asn_ansage_anlass_an($l[$anlass][0])) { $e['g'] = 1; $tat = 'stoerung'; } else { $e['g'] = 2; $tat = 'aus'; }
-        }
-    } elseif ((int) $e['z'] === 1) {
-        if ((int) $e['g'] === 1) { $tat = $l[$anlass][2] !== '' ? 'wieder' : 'nichts'; }
-        $e = array('z' => 0, 's' => $jetzt, 'g' => 0);
-    }
+    if ($e === null && $da) { $e = array('z' => 0, 's' => $jetzt, 'g' => 0); }     // nur der allererste Lauf der Linie schweigt
+    $a = $l[$anlass][0];
+    $seit = !$gestoert ? 0 : (!empty($m[$sch]['b']) ? min($jetzt, (int) $m[$sch]['b']) : ($e !== null && (int) $e['z'] === 1 ? (int) $e['s'] : $jetzt));
+    if ($gestoert && !asn_ansage_hoerbar($a) && !($e !== null && (int) $e['g'] === 1 && asn_ansage_anlass_an($a)
+            && ansage_gesprochen($sch, $e['s'], asn_tts(asn_ansage_cfg()), asn_ansage_k()))) { $gestoert = null; }     // ohne Weg still zurueck, ausser sie ist schon angesagt
+    list($e, $tat) = meld_flanke($e, $gestoert, $frist, $jetzt, $luecke, $ab);
+    unset($e['b']);
+    if ($seit > 0) { $e['b'] = $seit; }     // gestoert seit, auch wenn es niemand hoert: fuer den Healthcheck
+    if ($tat === 'wieder' && $l[$anlass][2] === '') { $tat = 'nichts'; }
     if (!isset($m[$sch]) || $m[$sch] !== $e) {     // nur bei einer Aenderung schreiben: Dienste rufen das im Takt
         $m[$sch] = $e;
-        rewind($h);
-        ftruncate($h, 0);
-        fwrite($h, (string) json_encode($m));
-        fflush($h);
+        meld_fuellen($h, $m);
     }
-    flock($h, LOCK_UN);
     fclose($h);
-    @chmod($d . '/ansage_flanke.json', 0600);
+    $weg = asn_meld_nachholen($sch, $tat === 'stoerung' ? 2 : ((int) $e['z'] === 1 && (int) $e['g'] === 1 ? 1 : 0), $jetzt);
+    if ($weg !== '') { $tat = 'stoerung'; }
     if ($tat !== 'stoerung' && $tat !== 'wieder') { return $tat; }
-    $satz = asn_t('ANSAGEPLUGIN.' . ($tat === 'stoerung' ? $l[$anlass][1] : $l[$anlass][2]));
+    $satz = asn_t('ANSAGEPLUGIN.' . ($tat !== 'stoerung' ? $l[$anlass][2] : ($satz !== '' ? $satz : $l[$anlass][1])));
     if (strpos($satz, '%s') !== false) { $satz = sprintf($satz, $name); }
     $ein = array('schluessel' => $tat === 'stoerung' ? $sch : 'wieder|' . $sch, 'text' => $satz);
     if ($tat === 'wieder') { $ein['nur_nach'] = $sch; }
+    if ($weg !== '') { $ein['weg'] = $weg; }
     if ($tat === 'stoerung' && $l[$anlass][3]) { $ein['dringend'] = true; }
     asn_ansage_token_pflegen();
     return asn_ansage_legen(array($ein));
+}
+
+/** Container-Verwaltung ausgeschaltet: alle Flanken still zuruecksetzen. */
+function asn_ansage_still()
+{
+    return function_exists('meld_flanken_still') ? meld_flanken_still(asn_paths()['datadir'] . '/ansage_flanke.json') : 0;
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function asn_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = asn_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = asn_ansage_cfg();
+        $a = strtok($s, '|');
+        return array('block' => asn_meld_block($c), 'm' => asn_meld_block($c)['sperre_min'], 'a' => asn_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => asn_ansage_anlass_sprache($a, $c) && ansage_hoerbar(asn_tts($c), asn_ansage_regeln($c), asn_ansage_k()));
+    });
 }
 
 /**
@@ -5612,8 +5645,9 @@ function asn_gesund_lage()
             $b[] = array(6, gesund_t('NIE_WERTE'));
         } elseif ($alter >= 0 && $alter <= ASN_STOERUNG_S) {
             // Die erste Stoerung nach einem Neustart ist noch kein Ausfall: Fehler erst nach derselben Zeit wie die Ansage.
-            $f = asn_json_lesen(asn_paths()['datadir'] . '/ansage_flanke.json');
-            $f = isset($f['sonn']['z'], $f['sonn']['s']) && (int) $f['sonn']['z'] === 1 ? time() - max((int) $f['sonn']['s'], asn_merk()['an_seit']) : 0;
+            $f = asn_json_lesen(meld_ort(asn_paths()['datadir'] . '/ansage_flanke.json'));
+            $ab = asn_sonn_ab();
+            $f = $ab !== null && !empty($f['sonn']['b']) ? time() - max((int) $f['sonn']['b'], $ab) : 0;
             $stufe = $angelegt && $f >= ASN_STOERUNG_S ? 3 : 4;
             $st = isset($s['status']) ? (string) $s['status'] : '';
             if ($z['grund'] === 'CONTAINER_STEHT' && asn_merk()['angehalten']) {

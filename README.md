@@ -10,7 +10,7 @@ DLNA/UPnP, Snapcast, Sendspin, Squeezelite, Music-Assistant-Player); mit diesem 
 **Amazon Echo wird nicht unterstützt** – sonn core 4.0.0-beta.22 hat keinen Ausgang für Echo/Alexa (Bluetooth nur als
 Eingang). Für Ansagen und Radio auf Echo-Geräten gibt es das Plugin [Alexa NG](https://wiki.loxberry.de/plugins/alexang/start).
 
-Version 0.9.25 · Lizenz MIT · LoxBerry ab 3.0.0 · BETA
+Version 0.9.26 · Lizenz MIT · LoxBerry ab 3.0.0 · BETA
 
 **Stand 0.9.3:** vierte Fassung (0.9.0 bis 0.9.2 vom 01.11.2026), **BETA**. Gegen Attrappen geprüft. Probe mit sonn core 4.0.0-beta.22 am Gerät
 (30.10.2026, sonn von Hand gestartet): Kopplung, Radio, Pause/Lautstärke und Klingel ohne spürbare Verzögerung
@@ -19,6 +19,17 @@ Knopf, Kopplung, Radio, Lautstärke, Pause, Durchsage aus der App, Zustandswerte
 Neuanlegen des Containers bestanden; Klingel und Wecker siehe „Grenzen“.
 
 ---
+
+## Neu in 0.9.26
+
+- **Berichtigt – angehaltener Container:** Haben Sie den Container mit dem Knopf *Container stoppen* angehalten, meldet das Plugin nicht mehr nach zehn Minuten „Der Audioserver antwortet nicht mehr“ und beim Starten auch nicht „antwortet wieder“. Das gilt auch, wenn vor dem Anhalten schon ein Ausfall gemeldet war; antwortet sonn nach dem nächsten Start zehn Minuten lang nicht, kommt eine neue Meldung. Der Healthcheck zeigte den angehaltenen Container schon bisher nur als Hinweis.
+- **Berichtigt – nach dem Start:** Die zehn Minuten bis zur Meldung zählen erst ab dem Start mit dem Knopf und ab dem Start des LoxBerry. War der LoxBerry aus, zählt diese Zeit nicht mehr zur Störung; bisher konnte die Meldung kommen, während sonn noch hochfuhr. Der Healthcheck urteilt nach derselben Regel.
+- **Ansagen und SignalBot:** Hat sich eine Störung schon erledigt, bevor die Meldung hinausgeht, wird sie nicht mehr gesendet. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wird eine Meldung eingeschaltet, während die Störung schon besteht, kommt sie nach der üblichen Wartezeit einmal; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Healthcheck bei voller oder gesperrter Speicherkarte:** Lassen sich Daten- oder Konfigurationsordner des Plugins nicht beschreiben, nennt der Healthcheck das jetzt als Warnung.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung nach, sobald er wieder da ist, auch die Entwarnung. Bisher ging sie verloren.
+- **Berichtigt – gesperrte oder volle Speicherkarte:** Ließ sich der Datenordner nicht beschreiben, ruhte der Minutentakt, und ein Ausfall blieb stumm. Jetzt läuft er weiter, und die Meldung kommt einmal.
+- **Container-Verwaltung ausgeschaltet:** Eine gemeldete Störung ist damit ohne Entwarnung erledigt. Antwortet sonn nach dem Wiedereinschalten nicht, kommt eine neue Meldung; bisher blieb sie aus, und eine Entwarnung konnte Tage später kommen.
+- **Healthcheck ohne Meldeweg:** Der Healthcheck zeigt eine Störung jetzt auch dann, wenn weder Ansage noch SignalBot eingerichtet ist.
 
 ## Neu in 0.9.25
 
